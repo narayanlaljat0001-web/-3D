@@ -20,66 +20,177 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
-      - name: Setup Complete Project & Gradle
+      - name: Build Clean Project
         run: |
-          echo "rootProject.name = 'eMitra3D'" > settings.gradle
-          echo "include ':app'" >> settings.gradle
-          printf "android.useAndroidX=true\nandroid.enableJetifier=true\norg.gradle.jvmargs=-Xmx2048m\n" > gradle.properties
-          cat << 'EOF' > build.gradle
-          buildscript {
-              repositories {
-                  google()
-                  mavenCentral()
+          rm -rf app
+          mkdir -p app/src/main/java/com/nlbhai/cscnimeda
+          printf "rootProject.name = 'eMitra3D'\ninclude ':app'\n" > settings.gradle
+          printf "android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2048m\n" > gradle.properties
+          printf "buildscript { repositories { google(); mavenCentral() }; dependencies { classpath 'com.android.tools.build:gradle:8.2.2' } }\nallprojects { repositories { google(); mavenCentral() } }\n" > build.gradle
+          printf "plugins { id 'com.android.application' }\nandroid {\n  namespace 'com.nlbhai.cscnimeda'\n  compileSdk 34\n  defaultConfig { applicationId 'com.nlbhai.cscnimeda'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }\n  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }\n}\ndependencies { implementation 'androidx.activity:activity:1.8.2' }\n" > app/build.gradle
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n  <uses-permission android:name="android.permission.INTERNET" />\n  <application android:label="ई मित्र 3D" android:theme="@android:style/Theme.NoTitleBar" android:usesCleartextTraffic="true">\n    <activity android:name=".MainActivity" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="true">\n      <intent-filter>\n        <action android:name="android.intent.action.MAIN" />\n        <category android:name="android.intent.category.LAUNCHER" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>\n' > app/src/main/AndroidManifest.xml
+          cat << 'EOF' > app/src/main/java/com/nlbhai/cscnimeda/MainActivity.java
+          package com.nlbhai.cscnimeda;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.util.Base64;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.webkit.DownloadListener;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import androidx.activity.ComponentActivity;
+          import androidx.activity.OnBackPressedCallback;
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
+          import java.io.File;
+          import java.io.FileOutputStream;
+
+          public class MainActivity extends ComponentActivity {
+              private WebView webView;
+              private LinearLayout splashLayout, offlineLayout;
+              private ValueCallback<Uri[]> fileUploadCallback;
+              private long backPressedTime = 0;
+              private static final String PORTAL_URL = "https://nlbhaidigital.blogspot.com/?m=0";
+
+              private final ActivityResultLauncher<Intent> fileChooserLauncher =
+                      registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                          if (fileUploadCallback == null) return;
+                          Uri[] results = null;
+                          if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                              String dataString = result.getData().getDataString();
+                              if (dataString != null) results = new Uri[]{Uri.parse(dataString)};
+                          }
+                          fileUploadCallback.onReceiveValue(results);
+                          fileUploadCallback = null;
+                      });
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  FrameLayout root = new FrameLayout(this);
+                  webView = new WebView(this);
+                  WebSettings ws = webView.getSettings();
+                  ws.setJavaScriptEnabled(true);
+                  ws.setDomStorageEnabled(true);
+                  ws.setAllowFileAccess(true);
+                  ws.setAllowContentAccess(true);
+                  ws.setMediaPlaybackRequiresUserGesture(false);
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          String url = request.getUrl().toString();
+                          if (url.contains("nlbhaidigital.blogspot.com")) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
+                          return true;
+                      }
+                      @Override
+                      public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                          if (request.isForMainFrame()) offlineLayout.setVisibility(View.VISIBLE);
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                          if (fileUploadCallback != null) fileUploadCallback.onReceiveValue(null);
+                          fileUploadCallback = filePathCallback;
+                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("image/*");
+                          fileChooserLauncher.launch(Intent.createChooser(intent, "फोटो चुनें"));
+                          return true;
+                      }
+                  });
+
+                  webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+                      if (url.startsWith("data:")) saveBase64File(url);
+                      else startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                  });
+
+                  root.addView(webView);
+
+                  offlineLayout = new LinearLayout(this);
+                  offlineLayout.setOrientation(LinearLayout.VERTICAL);
+                  offlineLayout.setGravity(Gravity.CENTER);
+                  offlineLayout.setBackgroundColor(Color.parseColor("#0F172A"));
+                  offlineLayout.setVisibility(View.GONE);
+                  TextView offTxt = new TextView(this);
+                  offTxt.setText("इंटरनेट बंद है - कृपया डेटा चालू करें");
+                  offTxt.setTextColor(Color.WHITE);
+                  offTxt.setGravity(Gravity.CENTER);
+                  Button retryBtn = new Button(this);
+                  retryBtn.setText("पुनः प्रयास करें");
+                  retryBtn.setOnClickListener(v -> { offlineLayout.setVisibility(View.GONE); webView.loadUrl(PORTAL_URL); });
+                  offlineLayout.addView(offTxt);
+                  offlineLayout.addView(retryBtn);
+                  root.addView(offlineLayout);
+
+                  splashLayout = new LinearLayout(this);
+                  splashLayout.setOrientation(LinearLayout.VERTICAL);
+                  splashLayout.setGravity(Gravity.CENTER);
+                  splashLayout.setBackgroundColor(Color.parseColor("#0C4A6E"));
+                  TextView spTitle = new TextView(this);
+                  spTitle.setText("🙏 जय श्री बालाजी महाराज 🙏\n\nCSC नारायण लाल जाट (भाकल)\nई-मित्र व डिजिटल सेवा केंद्र, निमेड़ा");
+                  spTitle.setTextColor(Color.parseColor("#FDE047"));
+                  spTitle.setTextSize(19);
+                  spTitle.setGravity(Gravity.CENTER);
+                  splashLayout.addView(spTitle);
+                  root.addView(splashLayout);
+
+                  setContentView(root);
+                  webView.loadUrl(PORTAL_URL);
+                  new Handler(Looper.getMainLooper()).postDelayed(() -> splashLayout.setVisibility(View.GONE), 2000);
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          if (webView.canGoBack()) webView.goBack();
+                          else if (backPressedTime + 2000 > System.currentTimeMillis()) finish();
+                          else {
+                              Toast.makeText(MainActivity.this, "बाहर निकलने के लिए फिर से बैक दबाएं", Toast.LENGTH_SHORT).show();
+                              backPressedTime = System.currentTimeMillis();
+                          }
+                      }
+                  });
               }
-              dependencies {
-                  classpath 'com.android.tools.build:gradle:8.2.2'
-              }
-          }
-          allprojects {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          EOF
-          mkdir -p app
-          cat << 'EOF' > app/build.gradle
-          plugins {
-              id 'com.android.application'
-          }
-          android {
-              namespace 'com.nlbhai.cscnimeda'
-              compileSdk 34
-              defaultConfig {
-                  applicationId "com.nlbhai.cscnimeda"
-                  minSdk 24
-                  targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
-              }
-              buildTypes {
-                  release {
-                      minifyEnabled false
+
+              private void saveBase64File(String dataUrl) {
+                  try {
+                      String ext = dataUrl.contains("application/pdf") ? ".pdf" : ".png";
+                      String fileName = "CSC_Nimeda_" + System.currentTimeMillis() + ext;
+                      byte[] bytes = Base64.decode(dataUrl.substring(dataUrl.indexOf(",") + 1), Base64.DEFAULT);
+                      File file = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName);
+                      try (FileOutputStream fos = new FileOutputStream(file)) { fos.write(bytes); }
+                      Toast.makeText(this, "Downloads में सेव हो गया: " + fileName, Toast.LENGTH_LONG).show();
+                  } catch (Exception e) {
+                      Toast.makeText(this, "त्रुटि: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                   }
               }
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-          }
-          dependencies {
-              implementation 'androidx.appcompat:appcompat:1.6.1'
-              implementation 'androidx.activity:activity:1.8.2'
           }
           EOF
           wget -q https://services.gradle.org/distributions/gradle-8.4-bin.zip
           unzip -q gradle-8.4-bin.zip
           ./gradle-8.4/bin/gradle wrapper
-
-      - name: Build Debug APK & Release AAB
-        run: |
           chmod +x gradlew
-          ./gradlew assembleDebug bundleRelease --stacktrace
+          ./gradlew assembleDebug bundleRelease --no-daemon
 
       - name: Upload APK and AAB
         uses: actions/upload-artifact@v4
